@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readManifest, publishHead, readTip, writeRevision } from "../src/repository.mjs";
 import { visibleManifest } from "../src/access.mjs";
-import { ObjectCache } from "../src/bulk.mjs";
+import { applyDelta } from "../src/svndiff.mjs";
+import { bulkReport, ObjectCache } from "../src/bulk.mjs";
 import { readRepository } from "../src/read-only.mjs";
 
 const rows = new Map();
@@ -97,6 +98,27 @@ async function checkout(size, bulk, count = 1) {
 }
 assert.deepEqual(await checkout(0,true,7),Array.from({length:7},(_,i)=>"key"+i));
 assert.deepEqual(await checkout(5,false),[]);
-assert.deepEqual(await checkout(256*1024+1,true),[]);
+assert.deepEqual(await checkout(256*1024+1,true),["key0"]);
 assert.deepEqual(await checkout(1,true,1001),[]);
 console.log("Bulk, fallback and folder permission checks passed");
+
+// Force irregular R2 chunk boundaries and check each reconstructed file.
+const payloads = [0, 7, 65536, 65537, 150000, 256*1024, 256*1024+1, 2*1024*1024+3, 11].map(
+  length => Uint8Array.from({length}, (_,i) => i % 251));
+const files = payloads.map((bytes,key) => ({key,size:bytes.length}));
+const response = bulkReport("\0".repeat(files.length), files, key => {
+  const bytes = payloads[key];
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (let i=0; i<bytes.length; i+=77777) controller.enqueue(bytes.subarray(i,i+77777));
+      controller.close();
+    },
+  }));
+});
+const deltas = [...(await response.text()).matchAll(/<S:txdelta>([^<]+)<\/S:txdelta>/g)];
+assert.equal(deltas.length,payloads.length);
+for (const [i, match] of deltas.entries()) {
+  const decoded = applyDelta(Buffer.from(match[1],"base64"), new Uint8Array());
+  assert.deepEqual(decoded,payloads[i]);
+}
+console.log("Mixed file streaming and binary round-trip checks passed");

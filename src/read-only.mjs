@@ -224,8 +224,8 @@ async function report(request, path, { uuid, revisions }, getFile, root, access)
         return "\0";
       });
     let changes = render();
-    // Large responses use the standard separate GET path, still with inline properties.
-    if (bulk && (files.length > 1000 || files.some(node => node.size > 256 * 1024))) {
+    // Limit R2 calls per report. Large files are streamed inside the same report.
+    if (bulk && files.length > 1000) {
       bulk = false;
       changes = render();
     }

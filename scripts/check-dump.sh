@@ -49,6 +49,8 @@ printf '\000\377payload\000' >"$temp_dir/binary"
 : >"$temp_dir/empty"
 extra=()
 if [[ ${SVN_TEST_LARGE_DUMP:-0} == 1 ]]; then
+  dd if=/dev/zero of="$temp_dir/medium" bs=1024 count=180 2>/dev/null
+  extra+=(put "$temp_dir/medium" "$source_url/trunk/medium")
   for number in 1 2 3; do
     dd if=/dev/zero of="$temp_dir/large-$number" bs=1048576 count=6 2>/dev/null
     printf '%s' "$number" >>"$temp_dir/large-$number"
@@ -143,8 +145,12 @@ test "$(svnlook youngest "$temp_dir/live-restored")" = 5
 svnlook changed --copy-info -r 4 "$temp_dir/live-restored" | grep -F '(from branches/example/:r3)'
 svnlook cat -r 5 "$temp_dir/live-restored" branches/live/notes.txt | grep -Fx 'Changed after import'
 if [[ ${SVN_TEST_LARGE_DUMP:-0} == 1 ]]; then
+  cmp "$temp_dir/medium" "$temp_dir/wc/medium"
+  cmp "$temp_dir/medium" "$temp_dir/live/medium"
   cmp "$temp_dir/large-property" <(svnlook propget -r 4 "$temp_dir/live-restored" team:padding branches/live/empty-105)
   for number in 1 2 3; do
+    cmp "$temp_dir/large-$number" "$temp_dir/wc/large-$number"
+    cmp "$temp_dir/large-$number" "$temp_dir/live/large-$number"
     cmp "$temp_dir/large-$number" <(svnlook cat -r 4 "$temp_dir/live-restored" "branches/live/large-$number")
   done
 fi
