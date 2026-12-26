@@ -13,7 +13,7 @@
 
 </details>
 
-首次安装请看[部署与运维](docs/operations.md)。部署后打开 `https://你的域名/admin/`，使用管理员用户名和个人令牌登录。日常新建仓库无需登录 Cloudflare。
+首次安装请看[部署与运维](docs/operations.md)。部署后打开 `https://你的域名/admin/`，使用管理员用户名和个人令牌登录。在右上角切换简体中文或 English，浏览器会记住选择。日常新建仓库无需登录 Cloudflare。
 
 ## 从新建仓库到首次检出
 

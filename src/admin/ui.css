@@ -121,3 +121,10 @@ input[type=checkbox] { width:20px; height:20px; accent-color:var(--brand) }
 .file-labels span:last-child { padding-left:22px }
 #tree > ul > li > .branch { padding-left:0 }
 #effective .badge { justify-self:start }
+#language { width:auto; background:#122f3e; color:white; border-color:#54717f; cursor:pointer }
+:lang(en) #effective .row { grid-template-columns:minmax(100px,1fr) 100px minmax(140px,1.4fr) 125px 72px }
+@media (max-width:1180px) {
+  header > .bar { gap:16px }
+  nav button { padding-inline:10px }
+  #identity { max-width:110px }
+}

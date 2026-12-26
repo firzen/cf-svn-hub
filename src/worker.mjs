@@ -1,3 +1,4 @@
+import adminLanguages from "./admin/i18n.js?raw";
 import { browseRepository } from "./browse.mjs";
 import { encodePath, decodePath, leafName } from "./tree.mjs";
 import { Buffer } from "node:buffer";
@@ -31,7 +32,7 @@ export default {
     const { pathname, origin } = new URL(request.url);
     const namespace = ctx.exports.Repository;
     const management = ctx.exports.Management.getByName("organization");
-    const assets = { "/admin/files.js":fileBrowser, "/admin/policy.js":policy, "/admin/ui.js":adminScript, "/admin/ui.css":adminStyles };
+    const assets = { "/admin/i18n.js":adminLanguages, "/admin/files.js":fileBrowser, "/admin/policy.js":policy, "/admin/ui.js":adminScript, "/admin/ui.css":adminStyles };
     if (Object.hasOwn(assets,pathname)) {
       if (request.method !== "GET") return new Response(null, { status: 405 });
       const js = pathname.endsWith(".js");
