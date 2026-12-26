@@ -2,6 +2,8 @@
 
 Host private Subversion (SVN) repositories for your team on Cloudflare Workers, Durable Objects, and R2. Manage repositories, members, and folder permissions in a web dashboard. Your team can check out, update, and commit over HTTPS with standard SVN clients.
 
+**All three Cloudflare services include free usage.** A small team can run CF SVN Hub at no cost within the [Workers, Durable Objects, and R2 allowances](docs/operations.md#cloudflare-free-allowances). R2 charges for usage above its free tier.
+
 ![Browse the Atlas repository and copy SVN URLs for files and folders](docs/images/files.png)
 
 <details>
@@ -37,6 +39,6 @@ Folder permissions flow down the directory tree. To let Alice edit only `/docs`,
 
 CF SVN Hub is a prototype. The file browser is read-only. Use an SVN client to commit changes. Each file in a commit can be up to **4 MiB**, measured after the server reconstructs the full file from the delta.
 
-## Documentation (Simplified Chinese)
+## Documentation
 
 [Deployment and troubleshooting](docs/operations.md) · [Data migration](docs/migration.md) · [Development and testing](docs/testing.md) · [Initial design](docs/v1-design.md)

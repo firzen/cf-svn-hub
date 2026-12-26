@@ -1,11 +1,24 @@
-# 部署与运维
+# Deployment and operations
 
-以下命令均在项目根目录执行。
+Deploy once per organization. The Worker handles HTTPS requests. One SQLite-backed Durable Object stores organization settings, and each repository gets its own SQLite-backed Durable Object on demand. All repositories share a private R2 bucket. Admins can create repositories in the dashboard without redeploying or signing in to Cloudflare.
 
-## 部署到 Cloudflare
+## Cloudflare free allowances
 
-1. 在目标账号启用 R2，创建私有存储桶 `cf-svn-hub-files`。如需改名，请同步修改 [部署配置](../cloudflare.config.ts)。
-2. 在项目根目录登录 Cloudflare，核对预览中的账号、Worker 名称和绑定，再部署。
+**Workers, SQLite-backed Durable Objects, and R2 Standard all include free usage.** These allowances apply across the account. Creating another repository does not give it a separate quota.
+
+| Service | Included usage | What to watch |
+| --- | --- | --- |
+| [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/) | 100,000 requests per day and 10 ms of CPU time per invocation | A single SVN command can make several HTTP requests. |
+| [Durable Objects on Workers Free](https://developers.cloudflare.com/durable-objects/platform/pricing/) | 100,000 requests and 13,000 GB-s of duration per day | Both the organization and repository objects handle requests. |
+| [Durable Objects SQLite storage](https://developers.cloudflare.com/durable-objects/platform/pricing/) | 5 million row reads and 100,000 row writes per day, with 5 GB of total storage | Large imports can write many rows in one revision. |
+| [R2 Standard](https://developers.cloudflare.com/r2/pricing/) | 10 GB-months of storage, 1 million Class A operations and 10 million Class B operations per month | Historical file versions use storage. Uploads and downloads count toward operation totals. |
+
+A small team can stay within these allowances, but usage depends on repository history, file counts, and activity. Requests can fail when Workers Free or Durable Objects limits are reached. **R2 bills usage above its free tier.** The R2 allowance applies only to Standard storage. Check Cloudflare's linked pricing pages and account usage before a large migration.
+
+## Deploy to Cloudflare
+
+1. Enable R2 in the target account. Create a dedicated private bucket named `cf-svn-hub-files`. If you choose another name, update [cloudflare.config.ts](../cloudflare.config.ts).
+2. Run the following commands from the project root. Confirm the account, Worker name, and bindings before the final deploy.
 
    ```sh
    npm ci
@@ -14,24 +27,23 @@
    npx cf deploy
    ```
 
-3. 在 Cloudflare 控制台打开 Worker `cf-svn-hub` 的变量和密钥设置。添加加密密钥 `SVN_AUTH`，值按 `用户名:随机令牌` 填写，使用英文冒号和高强度 ASCII 随机令牌。不要将真实令牌写入代码或提交到 Git。
-4. 新组织建议同时添加文本变量 `SVN_REPOSITORIES`，值为 `{}`，保存并部署配置。省略该变量会预设兼容仓库 `project`，其根目录规则允许所有成员写入，实际权限仍受成员角色限制。
-5. 打开部署地址下的 `/admin/`，用上一步配置的用户名和令牌登录。按[网页管理指南](../README.md)创建仓库并授权。迁移已有仓库时请选择「等待导入 dump」。创建空仓库会发布 r0，之后无法向该仓库执行 `load`。
+3. In the Cloudflare dashboard, open the variables and secrets for the `cf-svn-hub` Worker. Add an encrypted secret named `SVN_AUTH` with the value `username:random-token`. Use a long random ASCII token. Keep credentials out of source control.
+4. For a new organization, set the text variable `SVN_REPOSITORIES` to `{}`. Save and deploy the settings. Omitting this variable creates a default configuration for `project` with a root write rule for all members, subject to their global roles.
+5. Open `/admin/` on the deployed host and sign in with the admin username and token. Follow the [dashboard guide](../README.md#get-started). To migrate history, select **Wait for dump import**. Creating an empty repository publishes r0 and prevents a later dump import.
 
-Worker 通过绑定访问 Durable Objects 和 R2。组织配置保存在一个 `Management` 实例中，每个仓库按需创建独立的 `Repository` 实例，文件共用同一个私有 R2 桶。日常新建仓库无需重新部署或登录 Cloudflare。
+## Configure members and repositories
 
-## 组织成员与权限
+**After the first dashboard save, manage access in the dashboard.** That save copies the initial members, repositories, and rules into the `Management` object. Later changes to the bootstrap secrets do not reset existing accounts.
 
-日常管理请使用网页后台。首次保存后台设置前，也可以用 Worker 密钥 `SVN_MEMBERS` 保存成员 JSON 数组。每名成员包含 `username`、`role` 和 `tokenSha256`。角色为 `admin`、`write` 或 `read`。为每名成员生成独立随机令牌，将令牌的 SHA-256 小写十六进制摘要写入配置。把原令牌私下交给成员，供 SVN 客户端在 HTTPS 上登录。
+Before that first save, you can supply a JSON array in the `SVN_MEMBERS` secret instead of using `SVN_AUTH`. Each entry needs a `username`, a `role`, and a `tokenSha256` containing the lowercase hexadecimal SHA-256 digest of a unique random token. Give the original token to the member privately. Setting `SVN_MEMBERS` disables the bootstrap login from `SVN_AUTH`.
 
-- `admin` 可以初始化仓库、提交和强制处理文件锁。
-- `write` 可以提交及管理自己的文件锁。
-- `read` 可以检出、更新和查历史。
-- 删除成员或替换其摘要可以撤销旧令牌。每次请求都会检查当前配置。设置 `SVN_MEMBERS` 后，旧的 `SVN_AUTH` 凭据失效。
+| Role | Access |
+| --- | --- |
+| `admin` | Manage repositories and members, read and write all repositories, and override locks. |
+| `write` | Commit to authorized paths and manage personal file locks. |
+| `read` | Check out, update, and read permitted history. |
 
-## 多仓库和目录权限
-
-首次保存后台设置前，可以在 Worker 的 `SVN_REPOSITORIES` 配置中声明仓库名和规则。每个仓库使用独立 Durable Object。新增仓库使用各自的 R2 键前缀。原有 `project` 仓库保留原地址和存储位置。
+To define repositories before the first save, set `SVN_REPOSITORIES` to a JSON object such as the following.
 
 ```json
 {
@@ -46,66 +58,57 @@ Worker 通过绑定访问 Durable Objects 和 R2。组织配置保存在一个 `
 }
 ```
 
-- 仓库名使用小写字母、数字和连字符。团队仓库地址为 `/svn/team`。
-- `path` 是仓库内相对路径。空字符串代表根目录。最具体的路径规则优先，同一路径上个人规则优先于通配规则。访问子路径必须可以读取其所有父目录。
-- `access` 可设为 `none`、`read` 或 `write`。成员角色仍是权限上限。管理员可以访问所有已声明仓库。设置仓库配置后，未声明的仓库或未获授权的路径默认拒绝访问。
-- 对部分目录不可读的成员，目录列表、检出、更新和历史文件读取按目录规则过滤。仓库日志与 blame 暂不可用。撤销权限无法移除成员已经检出的本地文件。
-- 管理员可以将 `https://your-worker.example/_repos/team` 作为标准 dump 工具的地址。导入完成后，成员使用 `/svn/team`。旧的根级导入、导出和清理接口仍指向 `project`。
+- Repository names use lowercase letters, digits, and hyphens. New repositories have distinct R2 prefixes. The original `project` repository keeps its existing URL and storage location.
+- A path is relative to the repository. An empty string means the root. The most specific rule wins. At the same path, an individual rule takes precedence over `*`. Members must be able to read every parent folder.
+- Access levels are `none`, `read`, and `write`. A global role caps access. Undeclared repositories and paths without an applicable grant are inaccessible to ordinary members.
+- Folder restrictions filter listings, checkouts, updates, and historical file reads. Repository logs and blame are unavailable to members with restricted visibility. Revocation cannot remove local copies.
+- For `team`, use `/svn/team` in SVN clients and `/_repos/team` for [migration](migration.md). Root-level import, export, and cleanup endpoints target `project`.
 
-## 网页管理后台
+## Use the dashboard
 
-管理员访问 `/admin/`，用管理员账号和个人令牌登录。网页可以创建 SVN 仓库、添加成员、修改角色、重置或撤销令牌，以及设置仓库的目录权限。
+Sign in at `/admin/` with an admin account and personal token. Choose English or Simplified Chinese in the top right.
 
-- 新仓库可以直接初始化为 r0，也可以选择「等待导入 dump」。后者是标准 dump 导入的目标。
-- 添加成员或重置令牌时，可以自动生成或自定义个人令牌。自动生成的令牌只显示一次。自定义令牌不回显。后台只保存 SHA-256 摘要。
-- 首次在网页保存设置时，后台会将现有的 `SVN_MEMBERS`、`SVN_REPOSITORIES` 或兼容凭据导入管理实例。此后，以管理实例中的设置为准。仓库数据仍存放在各自的 Durable Object 和 R2 路径中。
-- 当前登录的管理员不能在自己的会话中撤销账号、降级或重置自己的令牌。可以用另一名管理员操作。
+### Browse files and share URLs
 
-### 浏览文件和复制 SVN 地址
+Select a repository to see the latest revision in **Files**. A repository awaiting import opens **Settings** instead. Use the folder tree or breadcrumbs to navigate. Search filters only the current folder.
 
-管理员点击仓库名打开文件页，也可以在仓库详情中选择「文件」。文件页显示最新修订。点击目录名进入子目录，点击上方路径返回任意上级。搜索框只筛选当前目录。
+- **Copy URL** copies the SVN address for the current path without credentials or a pinned revision. The recipient still needs access. The browser address links to the dashboard view and can be bookmarked.
+- For paths containing `@`, **Copy SVN command** appends a final `@` so SVN does not interpret part of the name as a peg revision.
+- Preview UTF-8 text up to 512 KiB and PNG, JPEG, GIF, or WebP images up to 4 MiB. Download other files or larger previews. The browser is read-only.
+- Right-click a row or select **···** to copy a path or URL, download a file, or inspect permissions. Browser navigation restores filters and scroll position within the session.
 
-- 在路径栏或列表中点击「复制 URL」，可以复制仓库、目录或文件的 SVN 地址。地址不含令牌。接收者仍必须具备对应的 SVN 权限。
-- 路径包含 `@` 时，文件页额外提供「复制 SVN 命令」。命令在目标地址末尾补上 `@`，防止 SVN 命令行将文件名的一部分解析为修订号。
-- 支持预览不超过 512 KiB 的 UTF-8 文本和不超过 4 MiB 的 PNG、JPEG、GIF、WebP 图片。其他格式或更大的文件可以下载。
-- 文件页只读，沿用管理后台的管理员身份验证。复制的 SVN 地址指向当前路径，不固定到某次提交。
+### Review access and rotate tokens
 
-### 桌面工作台
+**Files** and **Permissions** share a folder tree. Select a folder to compare global roles, direct or inherited rules, and effective access. The dashboard blocks individual grants that cannot take effect. Check the preview for inherited changes before saving.
 
-- 浏览器地址记录仓库、视图及路径。可以收藏文件和目录页面。浏览器后退、前进时会恢复当前会话内的目录筛选和列表位置。地址栏是管理页面链接，「复制 URL」复制 SVN 客户端地址。
-- 右击文件行或点击「···」，可以复制路径、复制 URL、下载或进入目录权限页。文件和权限页共用左侧目录树。等待导入的仓库直接打开设置。
-- 「权限」按目录列出成员、全局角色、直接规则或继承来源、实际权限。网页阻止为个人保存因父目录或角色限制而无法生效的授权。父目录授权会影响继承它的子目录，请核对预览再确认。
-- 点击成员名可查看各仓库的访问情况。点击其中的仓库名，进入该成员所在的权限页。成员账号属于组织，在仓库中新建账号时，其他仓库的通配规则也会生效。
+Select a member to review access across repositories. Creating a member from a repository adds them to the organization. Rules for all members in other repositories apply immediately.
 
-### 删除和恢复仓库
+In **Members**, select **Add member** or **Reset token**. Generated tokens appear once. For **Custom token**, enter the same 6–128 printable ASCII characters twice, without spaces. Prefer a long random token. The dashboard stores only the SHA-256 digest. A reset invalidates the old token immediately. Update the SVN client's saved password. Another admin must handle your own demotion, revocation, or token reset.
 
-1. 打开「仓库」，点击目标仓库右侧的「删除」。
-2. 核对仓库名，点击「移入回收站」。移入后，SVN 地址和导入、导出接口停止接受新请求。回收站保留历史、目录规则和仓库名，不自动清理。
-3. 在「回收站」选择「恢复」可以恢复原地址和历史。撤销成员时，回收站中该成员的个人规则也会移除。
+### Delete or restore a repository
 
-**永久删除前，请停止提交和导入，并备份仓库。** 在「回收站」选择「永久删除」，输入完整仓库名。永久删除开始后无法恢复。后台分批清理 R2 文件和仓库元数据。若请求中断，请刷新回收站并选择「继续删除」。完成后可以重用仓库名。同名新仓库不会沿用原来的历史、权限或 UUID，必须重新检出。
+1. In **Repositories**, select **Delete**, verify the name, and select **Move to Trash**.
+2. SVN, import, and export stop accepting new requests. Trash retains the name, history, and rules indefinitely. Revoking a member also removes their individual rules from trashed repositories.
+3. Choose **Restore** in **Trash** to bring back the original URL and history.
 
-### 自定义令牌
+**Stop commits and imports and [export a backup](migration.md#export-and-restore) before permanent deletion.** In **Trash**, choose **Delete permanently** and type the full repository name. Deletion is irreversible once it starts. The dashboard removes R2 files and metadata in batches. If interrupted, refresh Trash and select **Resume deletion**. Reusing the name creates a new UUID and fresh history and permissions. Members need a new checkout.
 
-在「成员」中选择「添加成员」或「重置令牌」，将「个人令牌」切换为「自定义令牌」。输入两次相同的令牌。自定义令牌长度为 6 至 128 位，限 ASCII 可见字符，不含空格。建议使用密码管理器生成较长的随机令牌。重置后旧令牌立即失效。更新 SVN 客户端保存的密码。
+## Clean up unused data
 
+As an admin, send an HTTPS POST to `/_repos/team/_cleanup` to preview cleanup for `team`. Review the results before posting to `/_repos/team/_cleanup?mode=apply`. Each call scans up to 100 R2 objects and handles up to 100 expired transaction or import records. Pass `nextCursor` as the next request's `cursor`. Continue if `moreExpired` is true.
 
-## 废弃数据清理
+Staging records expire after 24 hours. Cleanup protects active uploads, valid transactions, and every published revision. A file deleted from the latest revision stays in R2 while any historical revision references it. Use a dedicated bucket.
 
-管理员可以通过 HTTPS 向 `/_cleanup` 发送 POST。默认预览。检查结果后，用 `/_cleanup?mode=apply` 执行。接口每次最多扫描 100 个 R2 对象，并清理最多 100 条已过期的事务或导入记录。跟随返回的 `nextCursor` 扫描下一页。如果 `moreExpired` 为真，可以继续调用，直到清完过期记录。
+Test locally with `node scripts/check-cleanup.mjs` and `SVN_TEST_CLEANUP=1 npm run check`.
 
-清理保护所有已发布修订和有效事务引用的数据，也保护尚在写入的对象。事务和导入暂存的有效期为 24 小时。仅使用该项目的专用 R2 存储桶。近期提交的文件即使已从最新修订删除，只要历史还在引用就会保留。
+## Troubleshoot checkout
 
-本地验证可运行 `node scripts/check-cleanup.mjs` 与 `SVN_TEST_CLEANUP=1 npm run check`。
-
-## 检出排障
-
-先从后台复制仓库地址，用标准客户端测试。将示例域名、仓库名和用户名替换为实际值。
+Copy the SVN URL from **Files** and test with your own host, repository, and username.
 
 ```sh
 svn info https://your-worker.example/svn/team --username alice --no-auth-cache
 ```
 
-- 出现 `E170013` 和 `E120108` 时，连接意外中断。仅凭这两个错误无法判断账号权限。先检查同一台电脑能否打开后台，再核对域名、HTTPS 连接及客户端网络设置。服务本身不要求配置代理。
-- 反复提示登录时，确认使用成员用户名和个人令牌。重置过令牌后，请更新客户端保存的密码。首次在后台保存配置后，修改 Worker 初始密钥不会重置已有成员的令牌。
-- 登录后无法读取仓库时，确认仓库已初始化且未删除。普通成员还需具备目标路径及其所有父目录的读取权限。
+- **E170013 with E120108** indicates an interrupted connection. Check whether the dashboard opens on the same computer, then verify the hostname, HTTPS connection, and client network settings. The service does not require a proxy.
+- **Repeated sign-in prompts** can indicate stale credentials. Use the member's username and current personal token. Update the saved password after a reset.
+- **Access denied after sign-in** can indicate a missing grant. Confirm the repository is initialized and outside Trash. Check read access to the target and all parent folders.

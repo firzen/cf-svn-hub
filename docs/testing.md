@@ -1,8 +1,8 @@
-# 本地开发与测试
+# Local development and testing
 
-## 本地快速体验
+## Run the dashboard locally
 
-准备 Node.js、npm 和 SVN 命令行客户端。在项目根目录运行以下命令。
+Install Node.js, npm, and the SVN command-line client. Run these commands from the project root.
 
 ```sh
 npm ci
@@ -10,68 +10,63 @@ npx vite build
 PORT=8787 SVN_REPOSITORIES='{}' SVN_STATE_DIR=.cloudflare/local-data node scripts/serve-read-only.mjs
 ```
 
-打开 [本地管理后台](http://127.0.0.1:8787/admin/)。未设置 `SVN_AUTH` 或 `SVN_MEMBERS` 时，本地脚本使用用户名 `demo` 和令牌 `local-demo-only`。这组凭据仅供本机测试。
+Open the [local dashboard](http://127.0.0.1:8787/admin/). If neither `SVN_AUTH` nor `SVN_MEMBERS` is set, the local server accepts username `demo` and token `local-demo-only`. Use these credentials only for local testing. The command above persists state in `.cloudflare/local-data`. Omit `SVN_STATE_DIR` for temporary state.
 
-在「仓库」中创建名为 `team` 的空仓库。另开终端运行以下命令，提示输入密码时填写令牌。
+In **Repositories**, create an empty repository named `team`. In another terminal, run the following commands. Enter the token when SVN asks for a password.
 
 ```sh
 svn checkout http://127.0.0.1:8787/svn/team team --username demo --no-auth-cache
 cd team
 echo 'Hello SVN' > hello.txt
 svn add hello.txt
-svn commit -m "首次提交" --username demo --no-auth-cache
+svn commit -m "First commit" --username demo --no-auth-cache
 svn log -l 1 --username demo --no-auth-cache
 ```
 
-上面的启动命令将本地数据保存在 `.cloudflare/local-data`。省略 `SVN_STATE_DIR` 时，重启后数据会丢失。
+## Verify the SVN protocol
 
-## 本地协议验证
+Install Node.js, Python 3, Subversion tools, and curl. Run `npm ci` and then `npm run check` from the project root. The local suite uses persistent Durable Objects and R2 in a local Workers runtime. It restarts the runtime to verify that the standard SVN client can still read published history.
 
-运行 `npm ci` 和 `npm run check`。检查需要 Node.js、Python 3、svn、svnadmin 和 curl。
-脚本使用本地 Workers 运行时及持久化 DO 与 R2，重启后再验证标准 SVN 客户端。
-支持普通文件、嵌套目录和版本化属性。支持完整深度工作副本的混合基准更新，以及同仓库文件与子目录的带历史复制。
+Use these environment variables with `npm run check`. Combine flags to exercise several features in one run.
 
-线上验收使用空白测试实例。把部署地址和测试凭据分别置于 `SVN_TEST_ORIGIN` 与 `SVN_AUTH` 环境变量，再运行 `npm run check`。
-该检查会用临时 SVN 仓库初始化测试实例。已经初始化的实例会拒绝再次导入。
+| Flag | Coverage |
+| --- | --- |
+| `SVN_TEST_WRITE=1` | SVN 1.14 commits, text edits, binary additions, deletion, stale commits, and historical reads after restart |
+| `SVN_TEST_TREE=1` | Nested folders, versioned properties, recursive listings, updates, and historical reads after property changes or deletion |
+| `SVN_TEST_HISTORY=1` | Mixed-revision updates and same-repository copies of files and folders, including history across copies |
+| `SVN_TEST_ACCESS=1` | Local member roles and token revocation |
+| `SVN_TEST_SPARSE=1` | Sparse checkout and working copy depth changes |
+| `SVN_TEST_LOCKS=1` | File locks, blocked commits, and unlocks |
+| `SVN_TEST_CLEANUP=1` | Local cleanup of unused data |
 
-## 提交验证
+The server accepts basic SVN HTTP v2 commit transactions and svndiff0. After writing content to R2, it checks conflicts and publishes the revision in one Durable Object transaction. Retrying a published transaction returns the existing result.
 
-运行 `SVN_TEST_WRITE=1 npm run check` 验证 SVN 1.14 客户端的提交。检查覆盖普通文件修改、二进制文件新增、删除、过期冲突和历史读取。本地运行还会在提交后重启运行时，再读历史文件。
+Client coverage includes working copy moves, switching an entire directory working copy, merging a specific revision, basic blame, and same-repository directory externals. Merge tracking and automatic reintegration are pending. Blame limits each file history report to 8 MiB of cumulative fulltext and excludes attribution through merges.
 
-服务接受 SVN HTTP v2 的基础提交事务与 svndiff0。文件内容写入 R2 后，服务器用一笔 DO 事务检查冲突并发布修订。重复提交同一事务会返回已发布的修订。管理员可以手动清理超时事务和未引用对象。
+## Run tests against a deployment
 
-线上提交验收会修改测试仓库。仅在包含标准验收数据且最新修订为 r2 的测试实例上启用。若测试仓库已初始化，额外设置 `SVN_TEST_RESUME=1`。代理环境可以用 `SVN_TEST_PROXY` 指定 SVN 使用的 HTTP 代理。
+**Use an isolated test instance. These tests write data and leave revisions in history.** Set `SVN_TEST_ORIGIN` to its HTTPS origin and `SVN_AUTH` to the test admin's `username:token`. If needed, use `SVN_TEST_PROXY` for the SVN client's HTTP proxy.
 
-运行 `SVN_TEST_TREE=1 npm run check` 验证嵌套目录和版本化属性。检查使用 `svn mkdir`、`svn propset`、`svn propdel`、`svn propget`、`svn ls -R`、`svn commit` 和 `svn update`。读取旧修订可以查到属性修改或目录删除前的数据。旧的快照导出工具仍只接受平面仓库。带目录和历史的仓库使用下文的标准 dump 工具。
+- Start with an uninitialized test repository. The default `npm run check` imports a temporary SVN fixture. A published repository rejects another initialization.
+- For an existing standard fixture at r2, set `SVN_TEST_RESUME=1` with `SVN_TEST_WRITE=1` to run commit checks.
+- For an initialized HTTPS instance, use `SVN_TEST_TREE=only` or `SVN_TEST_HISTORY=only` to run individual scenarios. These create test paths and commit their removal at the end.
 
-对已初始化的 HTTPS 测试仓库，可以设置 `SVN_TEST_TREE=only`，并沿用上文的地址和凭据变量。
-此模式会在仓库中提交目录及属性改动，最后提交目录删除。测试修订会保留。
+## Dashboard and repository isolation
 
-运行 `SVN_TEST_HISTORY=1 npm run check` 验证混合基准更新和带历史复制。检查使用 `svn update`、`svn copy`、`svn info`、`svn log -v` 和 `svn cat -r`，并确认旧修订可沿复制关系回读。对已初始化的线上测试仓库，设置 `SVN_TEST_HISTORY=only`，沿用线上地址和凭据变量。验收会提交测试路径并在最后提交删除，历史修订保留。
+| Command | Coverage |
+| --- | --- |
+| `npm run check:panel` | Browser regression tests on a temporary local instance. Uses Chrome by default. Set `CHROME_BIN` to select another Chromium executable. |
+| `bash scripts/check-admin.sh` | Dashboard responses, member and repository APIs, and configuration changes verified with SVN commands |
+| `bash scripts/check-repositories.sh` | Repository isolation, folder permissions, historical access, recursive deletion protection, and separate exports |
+| `node scripts/check-cleanup.mjs` | Protection of referenced files during cleanup |
 
-## 客户端兼容验收
+## Migration tests
 
-本地可以组合设置 `SVN_TEST_ACCESS=1`、`SVN_TEST_SPARSE=1`、`SVN_TEST_HISTORY=1` 和 `SVN_TEST_LOCKS=1` 后运行 `npm run check`。
+Run `bash scripts/check-dump.sh` to round-trip a native SVN repository through CF SVN Hub and back. Add `SVN_TEST_LARGE_DUMP=1` to exercise a repository larger than 16 MiB, more than 100 path changes in a revision, and byte comparisons for mixed file sizes.
 
-已验证的客户端操作包括普通文件锁、工作副本移动、整份目录工作副本切换、指定修订合并、普通 blame 和同仓库目录 externals。合并跟踪和自动重整合仍待实现。Blame 的文件历史报告目前限制为 8 MiB 的累计完整内容，不包含合并来源归因。
+Remote round-trip tests require an empty instance. Set `CF_SVN_DUMP_TEST=1` when deploying to select the separate `cf-svn-hub-dump-test` Worker and `cf-svn-hub-dump-test-files` bucket. Configure a test admin token, set `SVN_TEST_ORIGIN` and `SVN_AUTH`, and run the dump test. Use `SVN_TEST_PROXY` if needed.
 
-## 管理后台与仓库隔离
-
-运行 `npm run check:panel` 在本地临时实例上执行浏览器回归测试。默认使用已安装的 Chrome，也可以通过 `CHROME_BIN` 指定 Chromium 可执行文件。
-
-运行 `bash scripts/check-admin.sh` 验证后台页面响应、成员和仓库管理接口，以及通过标准 SVN 命令检查配置效果。
-
-运行 `bash scripts/check-repositories.sh` 验证仓库隔离、目录读写限制、历史读取限制、递归删除保护和独立导出。
-
-## 迁移测试
-
-运行 `bash scripts/check-dump.sh` 验证从原生 SVN 到 CF SVN Hub 再回到原生 SVN 的往返流程。
-
-运行 `SVN_TEST_LARGE_DUMP=1 bash scripts/check-dump.sh` 可以验证超过 16 MiB 的完整仓库和单修订超过 100 条路径的分批导入。
-
-线上 dump 往返验收必须使用空白测试实例。设置 `CF_SVN_DUMP_TEST=1` 部署时会使用独立的 `cf-svn-hub-dump-test` Worker 和 `cf-svn-hub-dump-test-files` R2 存储桶。配置测试管理员令牌后，将地址置于 `SVN_TEST_ORIGIN`，再运行 dump 验收脚本。若本机的 SVN 客户端需要代理，可以设置 `SVN_TEST_PROXY`。
-
-## SVN 性能验证
+## Performance tests
 
 ```sh
 npx vite build
@@ -80,8 +75,10 @@ python3 scripts/bench-svn.py
 SVN_BENCH_MS=230 SVN_BENCH_SIZES=100,500 python3 scripts/bench-svn.py
 ```
 
-基准脚本只访问本地临时仓库，每个文件有独立内容。脚本在本地转发每个 HTTP 请求前等待指定的毫秒数，默认 40 毫秒。它记录标准 SVN 客户端查询、首次检出、无变更更新、再次检出的耗时和请求数，并逐个校验两次检出的文件。对比不同版本前应分别重新构建。转发器会缓冲响应，结果包含客户端磁盘写入，不代表线上 Cloudflare 的实际延迟。
+The benchmark uses temporary local repositories with distinct file contents. A local proxy delays each HTTP request by 40 ms by default. The script measures elapsed time and request counts for repository information, first checkout, an update with no changes, and a second checkout. It verifies every file in both working copies.
 
-- 客户端请求批量更新时，服务器在 REPORT 中按顺序返回文件属性和 svndiff 数据，不超过 64 KiB 的文件每批最多并发读取 5 个。更大的文件在同一响应中按不超过 64 KiB 的窗口分段传输，后续小文件继续批量读取。超过 1000 个待传输文件或客户端不请求批量内容时，改用独立 GET。上述阈值只影响传输方式。
-- 每个仓库在内存中缓存最多 4096 个不超过 64 KiB 的文件，内容合计不超过 4 MiB。读取缓存前仍需校验当前账号和路径权限。未命中时仍需从 R2 逐个读取对象。
-- 仓库按每页 256 条记录读取修订和路径，保留最近构建的 8 棵目录树。初次发布有文件的修订或导入时尝试保存最新目录树，此后每隔 64 个修订再次尝试。单份快照上限 1 MiB，超出时沿用已有快照和增量记录，或从修订记录构建。旧仓库无需重新导入。
+Rebuild each version before comparing results. The proxy buffers responses and the measurements include client disk writes. Measure a real deployment separately.
+
+- **Bulk transfer.** The server returns properties and svndiff data in order in one REPORT. It reads up to five files of 64 KiB or less concurrently. Larger files stream in windows of up to 64 KiB, then batching resumes. Separate GET requests handle transfers above 1,000 files or clients that decline bulk delivery. These thresholds affect transport only.
+- **File cache.** Each repository caches up to 4,096 files of at most 64 KiB each, capped at 4 MiB total. The server checks authorization before serving cached data. Cache misses require individual R2 reads.
+- **Revision cache.** The server reads metadata and path changes in pages of 256 records and retains eight recently built trees. It attempts a checkpoint on initial publication or import and every 64 revisions thereafter. If the tree exceeds 1 MiB, the server replays changes from a previous checkpoint or from the revision log. Existing repositories need no reimport.
