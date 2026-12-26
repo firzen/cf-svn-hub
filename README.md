@@ -2,6 +2,17 @@
 
 面向单个组织的私有 SVN 服务，部署在 Cloudflare Workers、Durable Objects 和 R2 上。管理员通过网页管理仓库、成员和目录权限，团队使用标准 SVN 客户端检出、更新和提交。
 
+![浏览仓库文件并复制 SVN 地址](docs/images/files.png)
+
+<details>
+<summary>查看仓库列表和目录权限（演示数据）</summary>
+
+![仓库列表与常用操作](docs/images/repositories.png)
+
+![查看 docs 目录的成员权限和继承规则](docs/images/permissions.png)
+
+</details>
+
 首次安装请看[部署与运维](docs/operations.md)。部署后打开 `https://你的域名/admin/`，使用管理员用户名和个人令牌登录。日常新建仓库无需登录 Cloudflare。
 
 ## 从新建仓库到首次检出
