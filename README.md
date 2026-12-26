@@ -1,40 +1,42 @@
 # CF SVN Hub
 
-面向单个组织的私有 SVN 服务，部署在 Cloudflare Workers、Durable Objects 和 R2 上。管理员通过网页管理仓库、成员和目录权限，团队使用标准 SVN 客户端检出、更新和提交。
+Host private Subversion (SVN) repositories for your team on Cloudflare Workers, Durable Objects, and R2. Manage repositories, members, and folder permissions in a web dashboard. Your team can check out, update, and commit over HTTPS with standard SVN clients.
 
-![浏览仓库文件并复制 SVN 地址](docs/images/files.png)
+![Browse the Atlas repository and copy SVN URLs for files and folders](docs/images/files.png)
 
 <details>
-<summary>查看仓库列表和目录权限（演示数据）</summary>
+<summary>View repositories and folder permissions</summary>
 
-![仓库列表与常用操作](docs/images/repositories.png)
+![Repository list with revision numbers and quick actions](docs/images/repositories.png)
 
-![查看 docs 目录的成员权限和继承规则](docs/images/permissions.png)
+![Effective access and inherited rules for the docs folder](docs/images/permissions.png)
 
 </details>
 
-首次安装请看[部署与运维](docs/operations.md)。部署后打开 `https://你的域名/admin/`，使用管理员用户名和个人令牌登录。在右上角切换简体中文或 English，浏览器会记住选择。日常新建仓库无需登录 Cloudflare。
+## Get started
 
-## 从新建仓库到首次检出
+[Deploy CF SVN Hub](docs/operations.md) once per organization. Open `https://your-domain.example/admin/` and sign in with your admin username and personal token. Choose **English** or **Simplified Chinese** in the top right. Your browser remembers the selection.
 
-1. **建仓库**　在「仓库 → 新建仓库」选择「创建空仓库」。已有 SVN 历史请选「等待导入 dump」，按[迁移指南](docs/migration.md)导入。
-2. **加成员**　在「成员 → 添加成员」选择只读或读写角色。令牌可自动生成或自定义。自动生成的令牌只显示一次，请安全交给成员。
-3. **授予权限**　新建仓库默认仅管理员可访问。打开仓库的「权限」页，在左侧目录树选择根目录或子目录，添加规则并核对右侧的「实际权限」。
-4. **分享地址**　在「文件」页选择仓库或目录，点击「复制 URL」。成员在 SVN 客户端中粘贴地址，填写自己的用户名，密码填个人令牌。
+1. **Create a repository.** Go to **Repositories → New repository**. Choose **Create empty repository** for a new project. To preserve existing history, choose **Wait for dump import** and follow the [migration guide](docs/migration.md).
+2. **Add a member.** Under **Members → Add member**, choose **Read only** or **Read/write**. Set a custom token or generate one. Generated tokens appear only once, so save and share them securely.
+3. **Grant access.** New repositories are private to admins by default. Open **Permissions**, select the repository root or a folder, and choose **Grant access**. Check **Effective access** to confirm what the member can do.
+4. **Share the checkout URL.** In **Files**, select **Copy URL** for the repository or folder. Members paste that URL into their SVN client and use their personal token as the password.
 
-## 日常管理
+## Manage access and files
 
-| 操作 | 在后台怎么做 |
+Folder permissions flow down the directory tree. To let Alice edit only `/docs`, give her the **Read/write** global role, **Read only** at the repository root, and **Read/write** on `/docs`. She can still read other folders. Set **No access** on any folder she should not see.
+
+| Task | Where to go |
 | --- | --- |
-| 查找文件 | 点击仓库名，按目录浏览最新修订。搜索只筛选当前目录，可预览文本和常见图片或下载文件。 |
-| 查看成员权限 | 点击成员名查看可访问的仓库，再进入「权限」页查看规则来源。 |
-| 更换令牌 | 在「成员」中选择「重置令牌」。旧令牌立即失效，成员需更新客户端保存的密码。 |
-| 删除或恢复仓库 | 在仓库列表点击「删除」移入回收站，SVN 访问随即停止。恢复后沿用原地址、历史和权限。永久删除前请先[导出仓库](docs/migration.md)。 |
+| Browse files | Open a repository to see the latest revision. Filter the current folder, preview text and images, or download files. |
+| Review access | Select a member to see their repositories. Open **Permissions** to see which rules apply to each folder. |
+| Rotate a token | Choose **Reset token** under **Members**. The old token stops working immediately. Update the saved password in the SVN client. |
+| Remove a repository | Choose **Delete** to move it to **Trash** and stop SVN access. Restoring it keeps the original URL, history, and permissions. [Export a backup](docs/migration.md) before permanent deletion. |
 
-**目录权限会向下继承。** 例如，要让成员只能修改 `docs`，可将成员角色设为读写，根目录设为只读，再给 `docs` 授予读写权限。其他目录仍可读取，保密目录需单独禁止访问。
+## Current limits
 
-## 当前限制
+CF SVN Hub is a prototype. The file browser is read-only. Use an SVN client to commit changes. Each file in a commit can be up to **4 MiB**, measured after the server reconstructs the full file from the delta.
 
-项目处于原型验证阶段。网页文件页只读，修改请通过 SVN 客户端提交。单文件写入上限为 **4 MiB**，按重建后的完整文件大小计算。
+## Documentation (Simplified Chinese)
 
-[检出排障](docs/operations.md#检出排障) · [本地开发与测试](docs/testing.md) · [首版设计](docs/v1-design.md)
+[Deployment and troubleshooting](docs/operations.md) · [Data migration](docs/migration.md) · [Development and testing](docs/testing.md) · [Initial design](docs/v1-design.md)
