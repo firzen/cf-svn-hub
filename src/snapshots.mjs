@@ -1,4 +1,4 @@
-import { pathKey, publishedRepository, revisionChanges, revisionKey, writePaths } from "./repository.mjs";
+import { publishHead, pathKey, publishedRepository, revisionChanges, revisionKey, writePaths } from "./repository.mjs";
 import { createHash } from "node:crypto";
 import { stagingLifetime } from "./cleanup.mjs";
 import { decodePath, encodePath, parentPath } from "./tree.mjs";
@@ -278,7 +278,7 @@ export async function batchImport(request, storage, bucket) {
     if (existing) return response(existing.id === id ? 204 : 409);
     const current = await tx.get(seedKey);
     if (!active(current) || current.sequence !== seed.sequence) return response(409);
-    await tx.put("repository", head);
+    await publishHead(tx, head, [...tree.values()]);
     await tx.delete(seedKey);
     return response(204);
   });

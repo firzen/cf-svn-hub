@@ -67,6 +67,21 @@ svn log -l 1 --username demo --no-auth-cache
 
 运行 `bash scripts/check-dump.sh` 验证从原生 SVN 到 CF SVN Hub 再回到原生 SVN 的往返流程。
 
-运行 `SVN_TEST_LARGE_DUMP=1 bash scripts/check-dump.sh` 可以验证超过 16 MiB 的完整仓库和单修订超过 100 条路径的分批导入。读协议暂时仍在请求内重建修订快照。
+运行 `SVN_TEST_LARGE_DUMP=1 bash scripts/check-dump.sh` 可以验证超过 16 MiB 的完整仓库和单修订超过 100 条路径的分批导入。
 
 线上 dump 往返验收必须使用空白测试实例。设置 `CF_SVN_DUMP_TEST=1` 部署时会使用独立的 `cf-svn-hub-dump-test` Worker 和 `cf-svn-hub-dump-test-files` R2 存储桶。配置测试管理员令牌后，将地址置于 `SVN_TEST_ORIGIN`，再运行 dump 验收脚本。若本机的 SVN 客户端需要代理，可以设置 `SVN_TEST_PROXY`。
+
+## SVN 性能验证
+
+```sh
+npx vite build
+node scripts/check-performance.mjs
+python3 scripts/bench-svn.py
+SVN_BENCH_MS=230 SVN_BENCH_SIZES=100,500 python3 scripts/bench-svn.py
+```
+
+基准脚本只访问本地临时仓库，每个文件有独立内容。脚本在本地转发每个 HTTP 请求前等待指定的毫秒数，默认 40 毫秒。它记录标准 SVN 客户端查询、首次检出、无变更更新、再次检出的耗时和请求数，并逐个校验两次检出的文件。对比不同版本前应分别重新构建。转发器会缓冲响应，结果包含客户端磁盘写入，不代表线上 Cloudflare 的实际延迟。
+
+- 客户端请求批量更新时，服务器在 REPORT 中按顺序返回文件属性和 svndiff 数据，每批最多并发读取 5 个对象。超过 1000 个待传输文件、包含大于 256 KiB 的待传输文件或客户端不请求批量内容时，改用独立 GET。上述阈值只影响传输方式。
+- 每个仓库在内存中缓存最多 4096 个不超过 64 KiB 的文件，内容合计不超过 4 MiB。读取缓存前仍需校验当前账号和路径权限。未命中时仍需从 R2 逐个读取对象。
+- 仓库按每页 256 条记录读取修订和路径，保留最近构建的 8 棵目录树。初次发布有文件的修订或导入时尝试保存最新目录树，此后每隔 64 个修订再次尝试。单份快照上限 1 MiB，超出时沿用已有快照和增量记录，或从修订记录构建。旧仓库无需重新导入。

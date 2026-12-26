@@ -1,4 +1,4 @@
-import { differences, readManifest, writeRevision } from "./repository.mjs";
+import { publishHead, readManifest, writeRevision } from "./repository.mjs";
 import { DOMParser } from "@xmldom/xmldom";
 import { customProps, davProps, decodePath, getNode, isDirectory, parentPath, subtree, svnProps } from "./tree.mjs";
 import { stagingLifetime } from "./cleanup.mjs";
@@ -22,14 +22,14 @@ function mergeResponse(file, root) {
 
 const checksum = (bytes) => createHash("md5").update(bytes).digest("hex");
 
-async function publish(storage, key, author, tokens, keepLocks, root, access) {
+async function publish(storage, key, author, tokens, keepLocks, root, access, cached) {
   return storage.transaction(async (tx) => {
     const pending = await tx.get(key);
     if (!pending || pending.owner !== author || pending.expires <= Date.now()) return status(404);
     if (pending.result) return mergeResponse(pending.result, root);
     if (pending.log === undefined || !pending.changes.length) return status(409);
     const head = await tx.get("repository");
-    const manifest = await readManifest(tx, head);
+    const manifest = await readManifest(tx, head, cached);
     const files = new Map(manifest.revisions.at(-1).files.map((file) => [file.name, file]));
     for (const { name, file } of pending.changes) {
       if (!access.write(name) || (!file && subtree([...files.values()], name).some((node) => !access.write(node.name)))) {
@@ -50,14 +50,19 @@ async function publish(storage, key, author, tokens, keepLocks, root, access) {
             (name === change.name || name.startsWith(change.name + "/")))) dropped.push(key);
       }
     }
+    const touched = new Set();
     for (const { name, base, baseRevision, file } of pending.changes) {
+      touched.add(name);
       const current = manifest.revisions.at(-1);
       const later = manifest.revisions.slice(baseRevision + 1);
       if (later.some((revision) => (JSON.stringify(getNode(revision, name)) ?? null) !== base)) return conflict();
       if (!file && isDirectory(getNode(current, name))) {
         const original = JSON.stringify(subtree(manifest.revisions[baseRevision].files, name));
         if (later.some((revision) => JSON.stringify(subtree(revision.files, name)) !== original)) return conflict();
-        for (const node of subtree([...files.values()], name)) files.delete(node.name);
+        for (const node of subtree([...files.values()], name)) {
+          touched.add(node.name);
+          files.delete(node.name);
+        }
       } else if (file) {
         const node = file.copiedFrom && !getNode(manifest.revisions[baseRevision], name)
           ? { ...file, copiedFrom: { ...file.copiedFrom, created: manifest.revisions.length } } : file;
@@ -70,9 +75,14 @@ async function publish(storage, key, author, tokens, keepLocks, root, access) {
       if (parent && !isDirectory(files.get(parent))) return conflict();
     }
     const result = { revision: manifest.revisions.length, date: new Date().toISOString(), author };
-    await writeRevision(tx, head.id, result.revision, { date: result.date, author, log: pending.log },
-      differences(manifest.revisions.at(-1).files, [...files.values()]));
-    await tx.put("repository", { ...head, latest: result.revision });
+    const changes = [];
+    for (const name of touched) {
+      const node = files.get(name);
+      const old = getNode(manifest.revisions.at(-1), name);
+      if (JSON.stringify(old) !== JSON.stringify(node)) changes.push({name, node:node ?? null});
+    }
+    await writeRevision(tx, head.id, result.revision, { date:result.date, author, log:pending.log }, changes);
+    await publishHead(tx, { ...head, latest:result.revision }, [...files.values()]);
     for (let offset = 0; offset < dropped.length; offset += 128) await tx.delete(dropped.slice(offset, offset + 128));
     await tx.put(key, { owner: author, expires: pending.expires, result });
     return mergeResponse(result, root);
@@ -150,7 +160,7 @@ export async function writeRepository(request, manifest, storage, bucket, author
     } catch { return status(400); }
     const tokens = new Set(Array.from(body.matchAll(/<(?:\w+:)?lock-token>([^<]+)<\/(?:\w+:)?lock-token>/g), (match) => match[1]));
     const options = request.headers.get("X-SVN-Options")?.split(/[,\s]+/) ?? [];
-    return id ? publish(storage, "txn:" + id, author, tokens, !options.includes("release-locks"), root, access) : status(400);
+    return id ? publish(storage, "txn:" + id, author, tokens, !options.includes("release-locks"), root, access, manifest) : status(400);
   }
 
   if (method === "COPY") {
@@ -260,8 +270,9 @@ export async function writeRepository(request, manifest, storage, bucket, author
     if (expected && checksum(bytes) !== expected) return status(400);
     const digest = createHash("sha256").update(bytes).digest("hex");
     const repeat = previous?.file?.key.endsWith("/" + digest);
-    const objectKey = repeat ? previous.file.key : `revisions/${crypto.randomUUID()}/${digest}`;
-    if (!repeat) {
+    const unchanged = contentBase?.key?.endsWith("/" + digest);
+    const objectKey = unchanged ? contentBase.key : repeat ? previous.file.key : `revisions/${crypto.randomUUID()}/${digest}`;
+    if (!repeat && !unchanged) {
       const reserved = await storage.transaction(async (tx) => {
         const current = await tx.get(key);
         if (!current || current.result || current.expires <= Date.now()) return false;

@@ -1,3 +1,4 @@
+import { bulkReport } from "./bulk.mjs";
 import { Buffer } from "node:buffer";
 import { fulltextDelta } from "./svndiff.mjs";
 import { lockDiscovery, lockHeaders } from "./locks.mjs";
@@ -44,7 +45,7 @@ const sameNode = (before, after) => before && after &&
   isDirectory(before) === isDirectory(after) && before.created === after.created &&
   before.copiedFrom?.created === after.copiedFrom?.created;
 
-function editorReport(before, after, anchor, baseAt, target, metadata, visit, destination, revisionRoot) {
+function editorReport(before, after, anchor, baseAt, target, metadata, visit, destination, revisionRoot, transfer) {
   function children(nodes) {
     const index = new Map();
     for (const node of nodes) {
@@ -81,11 +82,11 @@ function editorReport(before, after, anchor, baseAt, target, metadata, visit, de
       if (isDirectory(child)) {
         changes.push(editDirectory(path, isNew ? null : prior, child, isNew));
       } else if (isNew) {
-        changes.push(`<S:add-file name="${label}">${checkedIn(path)}${metadata}${propertyDelta(null, child)}</S:add-file>`);
+        changes.push(`<S:add-file name="${label}">${checkedIn(path)}${metadata}${propertyDelta(null, child)}${transfer(child, true)}</S:add-file>`);
       } else {
         const props = propertyDelta(prior, child);
         if (props || prior.key !== child.key) {
-          changes.push(`<S:open-file name="${label}" rev="${baseAt(path)}">${checkedIn(path)}${metadata}${props}${prior.key !== child.key ? "<S:fetch-file/>" : ""}</S:open-file>`);
+          changes.push(`<S:open-file name="${label}" rev="${baseAt(path)}">${checkedIn(path)}${metadata}${props}${prior.key !== child.key ? transfer(child, false) : ""}</S:open-file>`);
         }
       }
     }
@@ -131,13 +132,14 @@ async function report(request, path, { uuid, revisions }, getFile, root, access)
   const me = root + "/!svn/me";
   const body = await request.text();
   if (path === me && body.startsWith("<S:update-report")) {
-    let anchor, target, before, baseAt, visit, destination, after;
+    let anchor, target, before, baseAt, visit, destination, after, bulk;
     try {
       if (/<!DOCTYPE/i.test(body)) throw new Error();
       const request = new DOMParser({ onError: () => { throw new Error(); } })
         .parseFromString(body, "text/xml").documentElement;
       const elements = Array.from(request.childNodes).filter((node) => node.namespaceURI === "svn:");
       const text = (name) => elements.find((node) => node.localName === name)?.textContent;
+      bulk = request.getAttribute("send-all") === "true" && text("text-deltas") !== "no";
       target = text("target-revision");
       const source = text("src-path");
       if (source !== root && !source?.startsWith(root + "/")) throw new Error();
@@ -214,10 +216,22 @@ async function report(request, path, { uuid, revisions }, getFile, root, access)
       <S:set-prop name="svn:entry:committed-date">${escapeXml(date)}</S:set-prop>
       <S:set-prop name="svn:entry:last-author">${escapeXml(author)}</S:set-prop>
       <S:set-prop name="svn:entry:uuid">${uuid}</S:set-prop>`;
-    return xml(`<S:update-report xmlns:S="svn:" xmlns:D="DAV:">
-      <S:target-revision rev="${target}"/>
-      ${editorReport(before, after, anchor, baseAt, target, metadata, visit, destination, root + "/!svn/rvr")}
-      </S:update-report>`);
+    const files = [];
+    const render = () => editorReport(before, after, anchor, baseAt, target, metadata, visit, destination,
+      root + "/!svn/rvr", (node, added) => {
+        if (!bulk) return added ? "" : "<S:fetch-file/>";
+        files.push(node);
+        return "\0";
+      });
+    let changes = render();
+    // Large responses use the standard separate GET path, still with inline properties.
+    if (bulk && (files.length > 1000 || files.some(node => node.size > 256 * 1024))) {
+      bulk = false;
+      changes = render();
+    }
+    const editor = `<S:update-report xmlns:S="svn:" xmlns:D="DAV:" inline-props="true"${bulk ? ' send-all="true"' : ""}>
+      <S:target-revision rev="${target}"/>${changes}</S:update-report>`;
+    return bulk && files.length ? bulkReport(editor, files, getFile) : xml(editor);
   }
 
   if (body.startsWith("<S:get-locations")) {
@@ -291,36 +305,52 @@ async function report(request, path, { uuid, revisions }, getFile, root, access)
       const items = [];
       const verbose = /<S:discover-changed-paths\s*\/>/.test(body);
       const stopOnCopy = /<S:strict-node-history\s*\/>/.test(body);
-      for (let revision = Math.max(1, Math.min(start, end)); revision <= Math.max(start, end); revision++) {
-        const location = historicalPath(revisions, name, peg, revision, stopOnCopy);
+      const limit = Number(body.match(/<S:limit>(\d+)<\/S:limit>/)?.[1]);
+      const step = start > end ? -1 : 1;
+      for (let revision = Math.max(1, start); revision >= 1 && (step < 0 ? revision >= end : revision <= end); revision += step) {
+        if (limit && items.length >= limit) break;
+        const location = name ? historicalPath(revisions, name, peg, revision, stopOnCopy) : "";
         if (location === null) continue;
-        const { date, author, log, files } = revisions[revision];
-        const before = new Map(revisions[revision - 1].files.map((node) => [node.name, node]));
+        const { date, author, log } = revisions[revision];
         const changes = [];
-        for (const node of files) {
-          const old = before.get(node.name);
-          if (!old || JSON.stringify(old) !== JSON.stringify(node)) {
-            const copy = node.copiedFrom?.created === revision && node.copiedFrom.root && node.copiedFrom;
-            const attrs = copy ? ` copyfrom-path="/${escapeXml(copy.name)}" copyfrom-rev="${copy.revision}"` : "";
-            changes.push({ path: node.name, xml: `<S:${old ? "modified" : "added"}-path${attrs}>/${escapeXml(node.name)}</S:${old ? "modified" : "added"}-path>` });
+        if (location || verbose) {
+          const { files } = revisions[revision];
+          const before = new Map(revisions[revision - 1].files.map((node) => [node.name, node]));
+          for (const node of files) {
+            const old = before.get(node.name);
+            if (!old || JSON.stringify(old) !== JSON.stringify(node)) {
+              const copy = node.copiedFrom?.created === revision && node.copiedFrom.root && node.copiedFrom;
+              const attrs = copy ? ` copyfrom-path="/${escapeXml(copy.name)}" copyfrom-rev="${copy.revision}"` : "";
+              changes.push({ path: node.name, xml: `<S:${old ? "modified" : "added"}-path${attrs}>/${escapeXml(node.name)}</S:${old ? "modified" : "added"}-path>` });
+            }
+            before.delete(node.name);
           }
-          before.delete(node.name);
+          for (const name of before.keys()) {
+            changes.push({ path: name, xml: `<S:deleted-path>/${escapeXml(name)}</S:deleted-path>` });
+          }
+          if (location && !changes.some(({ path }) => path === location || path.startsWith(location + "/"))) continue;
         }
-        for (const name of before.keys()) {
-          changes.push({ path: name, xml: `<S:deleted-path>/${escapeXml(name)}</S:deleted-path>` });
-        }
-        if (location && !changes.some(({ path }) => path === location || path.startsWith(location + "/"))) continue;
         items.push(`<S:log-item><D:version-name>${revision}</D:version-name>
           <D:creator-displayname>${escapeXml(author)}</D:creator-displayname>
           <S:date>${escapeXml(date)}</S:date><D:comment>${escapeXml(log)}</D:comment>
           ${verbose ? changes.map((change) => change.xml).join("") : ""}</S:log-item>`);
       }
-      if (start > end) items.reverse();
-      const limit = Number(body.match(/<S:limit>(\d+)<\/S:limit>/)?.[1]);
-      return xml(`<S:log-report xmlns:S="svn:" xmlns:D="DAV:">${(limit ? items.slice(0, limit) : items).join("")}</S:log-report>`);
+      return xml(`<S:log-report xmlns:S="svn:" xmlns:D="DAV:">${items.join("")}</S:log-report>`);
     }
   }
   return new Response("Unsupported report", { status: 501 });
+}
+
+export function repositoryOptions(root, uuid, youngest) {
+  return xml('<D:options-response xmlns:D="DAV:"/>', 200, {
+    DAV: "1, 2, version-control",
+    "SVN-Repository-Root": root, "SVN-Repository-UUID": uuid,
+    "SVN-Youngest-Rev": String(youngest), "SVN-Me-Resource": root + "/!svn/me",
+    "SVN-Rev-Root-Stub": root + "/!svn/rvr", "SVN-Rev-Stub": root + "/!svn/rev",
+    "SVN-Allow-Bulk-Updates": "Prefer",
+    "SVN-Txn-Stub": root + "/!svn/txn", "SVN-Txn-Root-Stub": root + "/!svn/txr",
+    "SVN-Supported-Posts": "create-txn",
+  });
 }
 
 export async function readRepository(request, manifest, getFile, getLock, root, access) {
@@ -328,7 +358,6 @@ export async function readRepository(request, manifest, getFile, getLock, root, 
   const { uuid, revisions } = manifest;
   const youngest = revisions.length - 1;
   const me = root + "/!svn/me";
-  const revisionRoot = root + "/!svn/rvr";
   const relative = path.slice(root.length);
   const versioned = /^\/!svn\/rvr\/(\d+)(?:\/(.+?))?\/?$/.exec(relative);
   const publicPath = /^(?:\/((?![!]svn(?:\/|$)).+?))?\/?$/.exec(relative);
@@ -342,15 +371,7 @@ export async function readRepository(request, manifest, getFile, getLock, root, 
   const exists = Boolean(node);
 
   if (request.method === "OPTIONS" && (exists || publicPath)) {
-    return xml('<D:options-response xmlns:D="DAV:"/>', 200, {
-      DAV: "1, 2, version-control",
-      "SVN-Repository-Root": root, "SVN-Repository-UUID": uuid,
-      "SVN-Youngest-Rev": String(youngest), "SVN-Me-Resource": me,
-      "SVN-Rev-Root-Stub": revisionRoot, "SVN-Rev-Stub": root + "/!svn/rev",
-      "SVN-Allow-Bulk-Updates": "Off",
-      "SVN-Txn-Stub": root + "/!svn/txn", "SVN-Txn-Root-Stub": root + "/!svn/txr",
-      "SVN-Supported-Posts": "create-txn",
-    });
+    return repositoryOptions(root, uuid, youngest);
   }
   if (request.method === "PROPFIND" && exists) {
     const directory = isDirectory(node);

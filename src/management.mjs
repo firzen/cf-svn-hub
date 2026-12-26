@@ -30,6 +30,23 @@ const failure = (status, error) => adminJson({ error }, status);
 const usernamePattern = /^[A-Za-z0-9._-]{1,64}$/;
 
 export class Management extends DurableObject {
+  // Authenticate against current settings on every request. Only return the
+  // requested repository's rules, never the organization-wide token hashes.
+  async authorize(name, authorization) {
+    const settings = await this.settings();
+    const env = settings ? { SVN_MEMBERS:JSON.stringify(settings.members) } : this.env;
+    const member = authenticate({ headers:new Headers({ authorization }) }, env);
+    if (!member.username) return { member };
+    try {
+      const repos = settings ? settings.repositories :
+        this.env.SVN_REPOSITORIES === undefined ? undefined : JSON.parse(this.env.SVN_REPOSITORIES);
+      if (repos === undefined ? name !== "project" : !Object.hasOwn(repos, name)) return { member, missing:true };
+      const ids = settings?.storageIds ?? {};
+      return { member, rules:repos === undefined ? undefined : JSON.stringify({[name]:repos[name]}),
+        storageId:Object.hasOwn(ids, name) ? ids[name] : name };
+    } catch { return { member:{ disabled:true } }; }
+  }
+
   async settings() {
     return await this.ctx.storage.get("settings") ?? null;
   }

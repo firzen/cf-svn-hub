@@ -32,14 +32,25 @@ export function permissions(configuration, repository, member) {
 
 export function visibleManifest(manifest, access) {
   if (!access.restricted) return manifest;
-  return { ...manifest, revisions: manifest.revisions.map((revision) => ({
-    ...revision, author: "",
-    files: revision.files.filter((node) => access.read(node.name)).map((node) => {
-      if (!node.copiedFrom || access.read(node.copiedFrom.name)) return node;
-      const { copiedFrom, ...visible } = node;
-      return visible;
-    }),
-  })) };
+  // Scope filtered views to this request. Do not copy all historical trees
+  // or retain one member’s view in the shared repository cache.
+  const views = new WeakMap();
+  const revisions = new Proxy(manifest.revisions, {
+    get(target, key, receiver) {
+      const revision = Reflect.get(target, key, receiver);
+      if (!revision || typeof key !== "string" || !/^\d+$/.test(key)) return revision;
+      if (!views.has(revision)) {
+        const files = revision.files.filter(node => access.read(node.name)).map(node => {
+          if (!node.copiedFrom || access.read(node.copiedFrom.name)) return node;
+          const { copiedFrom, ...visible } = node;
+          return visible;
+        });
+        views.set(revision, { ...revision, author:"", files });
+      }
+      return views.get(revision);
+    },
+  });
+  return { uuid:manifest.uuid, revisions };
 }
 
 export function repositoryBucket(bucket, name) {

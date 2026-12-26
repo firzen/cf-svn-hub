@@ -10,7 +10,7 @@ export function lockDiscovery(lock) {
     <D:locktoken><D:href>${lock.token}</D:href></D:locktoken></D:activelock>` : ""}</D:lockdiscovery>`;
 }
 
-export async function changeLock(request, storage, username, role, root, access) {
+export async function changeLock(request, storage, username, role, root, access, cached) {
   const path = new URL(request.url).pathname;
   if (!path.startsWith(root + "/")) return new Response(null, { status: 405 });
   let name;
@@ -39,7 +39,7 @@ export async function changeLock(request, storage, username, role, root, access)
       await tx.delete(key);
       return new Response(null, { status: 204 });
     }
-    const manifest = await readManifest(tx, await publishedRepository(tx));
+    const manifest = await readManifest(tx, await publishedRepository(tx), cached);
     const file = getNode(manifest.revisions.at(-1), name);
     if (!file || isDirectory(file)) return new Response(null, { status: 404 });
     const base = request.headers.get("X-SVN-Version-Name");

@@ -1,3 +1,4 @@
+import { ObjectCache } from "./bulk.mjs";
 import adminLanguages from "./admin/i18n.js?raw";
 import { browseRepository } from "./browse.mjs";
 import { encodePath, decodePath, leafName } from "./tree.mjs";
@@ -12,11 +13,11 @@ import { permissions, repositoryBucket, repositoryRoute, visibleManifest } from 
 import { DurableObject } from "cloudflare:workers";
 import { authenticate } from "./auth.mjs";
 import { cleanupRepository, repositoryKey } from "./cleanup.mjs";
-import { migrateLegacy, publishedRepository, readManifest, writeRevision } from "./repository.mjs";
+import { migrateLegacy, publishedRepository, readTip, readManifest, writeRevision } from "./repository.mjs";
 import { batchImport, dumpSnapshots, loadSnapshots } from "./snapshots.mjs";
 import { changeLock } from "./locks.mjs";
 import { writeRepository } from "./commit.mjs";
-import { readRepository } from "./read-only.mjs";
+import { readRepository, repositoryOptions } from "./read-only.mjs";
 
 export { Management };
 
@@ -105,27 +106,26 @@ export default {
     }
     const route = repositoryRoute(request);
     if (!route || route.path === "/_init") return new Response(null, { status: 404 });
-    const configuration = managedEnvironment(env, await management.settings());
-    const member = authenticate(request, configuration);
+    const authorization = request.headers.get("authorization");
+    const { member, missing, rules, storageId } = authorization
+      ? await management.authorize(route.name, authorization) : { member:{} };
     if (member.disabled) return new Response("Repository access is disabled", { status: 503 });
     if (!member.username) return new Response(null, {
       status: 401, headers: { "WWW-Authenticate": 'Basic realm="CF SVN Hub"' },
     });
-    let rules;
-    if (configuration.SVN_REPOSITORIES !== undefined) {
-      try {
-        const repositories = JSON.parse(configuration.SVN_REPOSITORIES);
-        if (!Object.hasOwn(repositories, route.name)) return new Response(null, { status: 404 });
-        rules = JSON.stringify({ [route.name]: repositories[route.name] });
-      } catch { return new Response(null, { status: 503 }); }
-    } else if (route.name !== "project") return new Response(null, { status: 404 });
-    const ids = configuration.storageIds ?? {};
-    return forward(namespace, route, request, member, rules, Object.hasOwn(ids, route.name) ? ids[route.name] : route.name);
+    if (missing) return new Response(null, { status:404 });
+    return forward(namespace, route, request, member, rules, storageId);
   },
 };
 
 export class Repository extends DurableObject {
+  objects = new ObjectCache();
+  manifest = null;
+
   async erase() {
+    this.objects = new ObjectCache();
+    this.manifest = null;
+    this.tip = null;
     await this.ctx.storage.deleteAll();
   }
 
@@ -188,13 +188,35 @@ export class Repository extends DurableObject {
     if (importing) return batchImport(request, storage, bucket);
     if (seed) return loadSnapshots(request, storage, bucket);
     const head = await migrateLegacy(storage, await publishedRepository(storage));
-    const manifest = await readManifest(storage, head);
-    if (!manifest) return new Response("Repository is empty", { status: 404 });
-    if (dump) return dumpSnapshots(request, manifest, bucket);
-    if (["LOCK", "UNLOCK"].includes(request.method)) return changeLock(request, storage, username, role, root, access);
-    if (!read) {
-      return writeRepository(request, manifest, storage, bucket, username, root, access);
+    if (!head) return new Response("Repository is empty", { status: 404 });
+    if (request.method === "OPTIONS" && (path === root || path === root + "/")) {
+      return repositoryOptions(root, head.uuid, head.latest);
     }
-    return readRepository(request, visibleManifest(manifest, access), (key) => bucket.get(key), (name) => storage.get("lock:" + name), root, access);
+    if (request.method === "HEAD" && (path === root || path === root + "/")) return new Response(null);
+    const get = key => this.objects.get(bucket, key);
+    const getLock = name => storage.get("lock:" + name);
+    if (!dump && !this.manifest && head.blocks && ["GET","HEAD","PROPFIND"].includes(request.method)) {
+      const relative = path.slice(root.length);
+      const versioned = /^\/!svn\/rvr\/(\d+)(?:\/|$)/.exec(relative);
+      if (!relative.startsWith("/!svn/") || Number(versioned?.[1]) === head.latest) {
+        if (this.tip?.id !== head.id || this.tip?.latest !== head.latest) {
+          this.tip = { id:head.id, latest:head.latest, snapshot:await readTip(storage, head) };
+        }
+        if (this.tip.snapshot) {
+          const revisions = [];
+          revisions[head.latest] = this.tip.snapshot;
+          return readRepository(request, visibleManifest({uuid:head.uuid, revisions}, access), get, getLock, root, access);
+        }
+      }
+    }
+    const manifest = await readManifest(storage, head, this.manifest);
+    this.tip = null;
+    this.manifest = manifest;
+    if (dump) return dumpSnapshots(request, manifest, bucket);
+    if (["LOCK", "UNLOCK"].includes(request.method)) return changeLock(request, storage, username, role, root, access, manifest);
+    if (!read) {
+      return writeRepository(request, manifest, storage, { get, put:bucket.put.bind(bucket) }, username, root, access);
+    }
+    return readRepository(request, visibleManifest(manifest, access), get, getLock, root, access);
   }
 }

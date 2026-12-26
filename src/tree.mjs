@@ -15,6 +15,14 @@ export const leafName = (name) => name.slice(name.lastIndexOf("/") + 1);
 export const isDirectory = (node) => node?.kind === "directory";
 export const subtree = (nodes, name) => nodes.filter((node) =>
   node.name === name || node.name.startsWith(name + "/"));
-export const getNode = (snapshot, name) =>
-  snapshot.files.find((node) => node.name === name) ??
-  (name === "" ? { name: "", kind: "directory" } : undefined);
+const indexes = new WeakMap();
+export function getNode(snapshot, name) {
+  const files = snapshot.files;
+  let index = indexes.get(files);
+  if (!index) {
+    index = new Map();
+    for (const node of files) index.set(node.name, node);
+    indexes.set(files, index);
+  }
+  return index.get(name) ?? (name === "" ? { name:"", kind:"directory" } : undefined);
+}
