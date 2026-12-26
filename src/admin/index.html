@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CF SVN Hub · 管理后台</title>
+  <link rel="stylesheet" href="/admin/ui.css">
+  <script type="module" src="/admin/ui.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <strong><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M10 9v14m0-5q12 0 12-9"/><circle cx="10" cy="8" r="3"/><circle cx="22" cy="8" r="3"/><circle cx="10" cy="24" r="3"/></svg> CF SVN Hub</strong>
+  <nav aria-label="管理导航">
+    <button id="repos">仓库</button><button id="people">成员</button>
+    <button id="trash">回收站</button>
+  </nav>
+  <div class="bar"><span id="identity"></span><button id="reload">刷新数据</button></div>
+</div></header>
+<div id="notice" role="status" aria-live="polite" hidden></div>
+<div class="wrap" id="start" role="status">正在加载管理后台…</div>
+<div class="wrap layout" id="app" hidden>
+  <main>
+    <div id="warning" role="alert" hidden></div>
+    <section id="list">
+      <div class="bar"><h1 id="heading" tabindex="-1"></h1><button class="primary" id="create"></button></div>
+      <p id="guide"></p>
+      <div class="bar tools"><input type="search" id="search"><span id="count"></span></div>
+      <div class="card" id="rows"></div>
+    </section>
+    <section id="detail" hidden>
+      <div class="repoHead">
+        <button id="back" class="link">仓库</button><span class="separator">/</span>
+        <h1 id="name" tabindex="-1"></h1><span id="health"></span>
+        <div class="views" role="group" aria-label="仓库视图">
+          <button id="browse">文件</button><button id="permissions">权限</button><button id="settings">设置</button>
+        </div>
+      </div>
+      <div id="workspace">
+        <aside class="card" id="sidebar">
+          <h2>目录</h2>
+          <input type="search" id="treeFilter" aria-label="搜索目录" placeholder="搜索目录">
+          <div id="tree"></div>
+        </aside>
+        <div id="pane">
+          <section id="files" hidden aria-label="仓库文件">
+            <div class="bar filetools">
+              <div id="crumbs" tabindex="-1" aria-label="当前路径"></div>
+              <div class="actions" id="fileAddress"></div>
+            </div>
+            <div class="bar" id="fileSummary"></div>
+            <div class="card" id="contents" aria-live="polite"></div>
+          </section>
+          <section id="configuration" aria-label="目录权限" hidden>
+            <div class="bar">
+              <h2 id="scope" tabindex="-1"></h2>
+              <div class="actions"><button id="addHere">新建成员</button><button class="primary" id="newRule">添加授权</button></div>
+            </div>
+            <p>下表显示所选目录的实际权限。子目录继承最近的上级规则，个人规则优先。</p>
+            <div class="card" id="effective"></div>
+            <div class="bar tools"><h2>仓库规则 <span id="ruleCount"></span></h2>
+              <input type="search" id="ruleFilter" aria-label="筛选目录规则" placeholder="按目录或成员筛选规则">
+            </div>
+            <div class="card" id="rules"></div>
+          </section>
+        </div>
+      </div>
+      <div class="card pad" id="connection" hidden></div>
+    </section>
+    <div id="menu" popover="auto" aria-label="文件操作"></div>
+  </main>
+</div>
+<dialog id="modal" aria-labelledby="title">
+  <form id="editor">
+    <h2 id="title"></h2>
+    <div id="fields"></div>
+    <div role="alert" id="error"></div>
+    <div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div>
+  </form>
+</dialog>
+</body></html>
